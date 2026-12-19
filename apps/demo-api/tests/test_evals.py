@@ -99,14 +99,41 @@ def test_load_items_rejects_empty_required(tmp_path: Path):
         load_items(path)
 
 
-def test_resolve_gold_narrows_to_blocks_with_all_facts_and_skips_hidden(sample_index: Path):
+def test_resolve_gold_per_evidence_and_skips_hidden(sample_index: Path):
     items = load_items(SAMPLE)
     resolution = resolve_gold(items, sample_index)
-    # b6 は根拠の文字列を含まず、b5 は非表示、b4 は material が違うので入らない
-    assert resolution.gold["s01"] == {"b1"}
-    assert resolution.gold["s02"] == {"b3"}
-    assert resolution.gold["s04"] == frozenset()
+    # b4 は material が違い、b5 は非表示、b6 は根拠の文字列を含まないので入らない
+    assert resolution.gold["s01"] == (frozenset({"b1"}),)
+    assert resolution.gold["s02"] == (frozenset({"b3"}),)
+    assert resolution.gold["s04"] == ()
     assert resolution.unmatched == []
+
+
+def test_gold_retrieved_needs_every_evidence(sample_index: Path):
+    path = sample_index.parent / "multi.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "id": "m",
+                "split": "dev",
+                "question": "締切と試食会の参加方法は？",
+                "required": [["4月1日"], ["個人"]],
+                "evidence": [
+                    {"material": "案内", "text": "レポートの締切は4月1日正午"},
+                    {"text": "試食会は個人で参加"},
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    items = load_items(path)
+    item = with_gold(items, resolve_gold(items, sample_index).gold)[0]
+    answer = "4月1日正午、個人で参加"
+    one = score_record(item, _record("m", _trace(answer, results=["b1"], citations=["b1"])))
+    assert one.gold_retrieved is False and one.failure == "retrieval_miss"
+    both = score_record(item, _record("m", _trace(answer, results=["b1", "b2"], citations=["b1"])))
+    assert both.gold_retrieved is True and both.failure is None
 
 
 def test_resolve_gold_reports_unmatched_evidence(tmp_path: Path, sample_index: Path):

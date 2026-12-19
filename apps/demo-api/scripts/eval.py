@@ -38,12 +38,12 @@ def _cmd_gold(args: argparse.Namespace) -> int:
     payload = {
         "index": str(args.index),
         "datasets": {p.name: file_sha256(p) for p in args.dataset},
-        "gold": {key: sorted(value) for key, value in resolution.gold.items()},
+        "gold": {key: [sorted(g) for g in groups] for key, groups in resolution.gold.items()},
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     for item in items:
-        print(f"{item.id}: gold {len(resolution.gold[item.id])} 件")
+        print(f"{item.id}: gold " + " + ".join(str(len(g)) for g in resolution.gold[item.id]))
     for item_id, evidence in resolution.unmatched:
         print(f"見つからない根拠: {item_id} material={evidence.material!r} text={evidence.text!r}")
     missing = [i.id for i in items if i.answerable and not resolution.gold[i.id]]
@@ -75,7 +75,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def _cmd_score(args: argparse.Namespace) -> int:
     gold_payload = json.loads(args.gold.read_text(encoding="utf-8"))
-    gold = {key: frozenset(value) for key, value in gold_payload["gold"].items()}
+    gold = {
+        key: tuple(frozenset(g) for g in groups) for key, groups in gold_payload["gold"].items()
+    }
     items = {i.id: i for i in with_gold(load_items(*args.dataset), gold)}
     scores = []
     for path in args.results:

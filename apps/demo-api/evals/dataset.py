@@ -16,7 +16,7 @@ import hashlib
 import json
 import sqlite3
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -49,7 +49,13 @@ class EvalItem:
     forbidden: tuple[str, ...] = ()
     conditional: tuple[Conditional, ...] = ()
     evidence: tuple[Evidence, ...] = ()
-    gold_block_ids: frozenset[str] = field(default_factory=frozenset)
+    # 根拠 1 つごとの正解ブロックの集合。回をまたぐ問は根拠が複数あり、そのすべてが要る
+    gold_groups: tuple[frozenset[str], ...] = ()
+
+    @property
+    def gold_block_ids(self) -> frozenset[str]:
+        """いずれかの根拠の正解ブロック（引用の正しさはこれで見る）"""
+        return frozenset().union(*self.gold_groups)
 
 
 class DatasetError(ValueError):
@@ -75,7 +81,7 @@ def _parse_item(raw: dict, where: str) -> EvalItem:
                 Evidence(text=e["text"], material=e.get("material", ""))
                 for e in raw.get("evidence", ())
             ),
-            gold_block_ids=frozenset(raw.get("gold_block_ids", ())),
+            gold_groups=tuple(frozenset(g) for g in raw.get("gold_groups", ())),
         )
     except (KeyError, TypeError) as e:
         raise DatasetError(f"{where}: 必要なキーがない、または形が違う: {e}") from e
@@ -107,17 +113,20 @@ def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+GoldGroups = tuple[frozenset[str], ...]
+
+
 @dataclass(frozen=True)
 class GoldResolution:
-    gold: dict[str, frozenset[str]]
+    gold: dict[str, GoldGroups]
     # 根拠の文字列が 1 つも見つからなかったもの（評価セットの書き誤りの手がかり）: (id, 根拠)
     unmatched: list[tuple[str, Evidence]]
 
 
 def resolve_gold(items: list[EvalItem], index_path: Path) -> GoldResolution:
-    """根拠の文字列を含む、表示対象の教材のブロックから gold を決める。
+    """根拠ごとに、その文字列を含む表示対象の教材のブロックを gold とする。
 
-    同じ事実が複数のスライドに載ることがあるので、1 問の gold は複数ブロックになりうる。
+    同じ事実が複数のスライド（講義資料と予習用など）に載るので、1 つの根拠の gold は複数ブロックになりうる。
     material を書いたときは、教材のタイトル（正規化後）にその文字列を含むものに絞る。
     """
     conn = sqlite3.connect(f"file:{index_path.as_posix()}?mode=ro", uri=True)
@@ -132,36 +141,26 @@ def resolve_gold(items: list[EvalItem], index_path: Path) -> GoldResolution:
         (str(block_id), normalize(title), normalize(content)) for block_id, title, content in rows
     ]
 
-    contents = {block_id: content for block_id, _, content in blocks}
-    gold: dict[str, frozenset[str]] = {}
+    gold: dict[str, GoldGroups] = {}
     unmatched: list[tuple[str, Evidence]] = []
     for item in items:
-        found: set[str] = set()
+        groups: list[frozenset[str]] = []
         for evidence in item.evidence:
             text = normalize(evidence.text)
             material = normalize(evidence.material)
-            hits = {
+            hits = frozenset(
                 block_id
                 for block_id, title, content in blocks
                 if text in content and (not material or material in title)
-            }
-            if not hits:
+            )
+            if hits:
+                groups.append(hits)
+            else:
                 unmatched.append((item.id, evidence))
-            found |= hits
-        # 根拠を含むブロックのうち、required の事実をすべて含むものがあれば、それに絞る。
-        # 「回答に要る事実が、そのブロックだけで読み取れる」ものを正解とするため。
-        # 1 つもなければ（複数のブロックをまたぐ問・英語で書かれた根拠など）、根拠を含むブロックすべて。
-        complete = {
-            block_id
-            for block_id in found
-            if all(any(normalize(alt) in contents[block_id] for alt in g) for g in item.required)
-        }
-        gold[item.id] = frozenset(complete or found)
+        gold[item.id] = tuple(groups)
     return GoldResolution(gold=gold, unmatched=unmatched)
 
 
-def with_gold(items: list[EvalItem], gold: dict[str, frozenset[str]]) -> list[EvalItem]:
+def with_gold(items: list[EvalItem], gold: dict[str, GoldGroups]) -> list[EvalItem]:
     """gold を埋めた EvalItem を返す（gold にない id は元のまま）。"""
-    from dataclasses import replace
-
-    return [replace(item, gold_block_ids=gold.get(item.id, item.gold_block_ids)) for item in items]
+    return [replace(item, gold_groups=gold.get(item.id, item.gold_groups)) for item in items]

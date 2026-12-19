@@ -162,7 +162,10 @@ def score_record(item: EvalItem, record: dict) -> ItemScore:
     cited = [str(c.get("block_id")) for c in trace.get("citations", []) if c.get("block_id")]
 
     gold = item.gold_block_ids
-    gold_retrieved = bool(gold & set(retrieved)) if gold else None
+    # 根拠が複数ある問（回をまたぐ問）は、すべての根拠のブロックを 1 つ以上取得して「取得できた」とする
+    gold_retrieved = (
+        all(group & set(retrieved) for group in item.gold_groups) if item.gold_groups else None
+    )
     cited_gold = bool(gold & set(cited)) if gold else None
     precision = sum(1 for c in cited if c in gold) / len(cited) if gold and cited else None
 
