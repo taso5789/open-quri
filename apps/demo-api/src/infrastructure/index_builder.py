@@ -15,6 +15,7 @@ ID は manifest の構造から決定論的に導出する（uuid5）。同じ�
 import json
 import sqlite3
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,7 +23,7 @@ import tiktoken
 
 from src.infrastructure.chunking import chunk_text
 from src.infrastructure.embeddings import Embedder
-from src.infrastructure.index_db import create_index_schema
+from src.infrastructure.index_db import SCHEMA_VERSION, create_index_schema
 from src.infrastructure.retrieval.sqlite_retriever import _embedding_to_blob
 
 _UUID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "open-quri/index")
@@ -246,3 +247,102 @@ async def build_index(
         return {"materials": len(specs), "blocks": block_count, "chunks": chunk_count}
     finally:
         conn.close()
+
+
+# 埋め込みをやり直すとき、元の索引からそのまま写す表と列（chunks の埋め込み以外のすべて）
+_COPIED_TABLES: dict[str, tuple[str, ...]] = {
+    "courses": ("slug", "title", "position"),
+    "lectures": ("course_slug", "slug", "title", "position"),
+    "materials": (
+        "id",
+        "course_slug",
+        "lecture_slug",
+        "title",
+        "file_name",
+        "visible",
+        "position",
+        "google_drive_file_id",
+    ),
+    "blocks": ("id", "material_id", "block_number", "content", "page_number"),
+}
+
+
+class ReembedError(Exception):
+    """埋め込みをやり直せない（元の索引の版が違う、出力先が元の索引と同じ など）"""
+
+
+async def reembed_index(
+    source_path: Path,
+    output_path: Path,
+    embedder: Embedder,
+    *,
+    batch_size: int = _EMBED_BATCH_SIZE,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> dict[str, int]:
+    """既存の索引のチャンク本文を、別の埋め込みモデルで埋め込み直した索引を作る
+
+    配布された索引（教材ファイルがなく、index.sqlite だけがある）を、別の LLM_PROVIDER の
+    埋め込みで使えるようにするためのもの。教材・ブロック・チャンクの分け方と ID は元の索引と
+    同じにし、チャンクの埋め込みと index_meta の埋め込みモデルだけを変える。元の索引は読むだけ。
+
+    Args:
+        source_path: 元の index.sqlite
+        output_path: 生成する index.sqlite（既存の場合は作り直す）
+        embedder: 埋め込み直しに使う Embedder
+        batch_size: embed_batch に 1 回で渡すチャンク数
+        on_progress: (済んだチャンク数, 全チャンク数) を受け取るコールバック
+
+    Returns:
+        生成件数のサマリ（materials / blocks / chunks）
+
+    Raises:
+        ReembedError: 出力先が元の索引と同じ、または元の索引のスキーマの版が違う場合
+    """
+    if output_path.resolve() == source_path.resolve():
+        raise ReembedError("出力先には、元の索引と別のパスを指定してください")
+    source = sqlite3.connect(f"file:{source_path}?mode=ro", uri=True)
+    try:
+        row = source.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
+        if row is None or row[0] != SCHEMA_VERSION:
+            raise ReembedError(
+                f"元の索引のスキーマの版が違います（found={row[0] if row else None!r}, "
+                f"expected={SCHEMA_VERSION!r}）"
+            )
+
+        if output_path.exists():
+            output_path.unlink()
+        conn = sqlite3.connect(output_path)
+        try:
+            create_index_schema(conn, embedding_model=embedder.model)
+            counts: dict[str, int] = {}
+            for table, columns in _COPIED_TABLES.items():
+                cols = ", ".join(columns)
+                rows = source.execute(f"SELECT {cols} FROM {table} ORDER BY rowid").fetchall()
+                placeholders = ", ".join("?" for _ in columns)
+                conn.executemany(f"INSERT INTO {table} ({cols}) VALUES ({placeholders})", rows)
+                counts[table] = len(rows)
+
+            chunks = source.execute(
+                "SELECT block_id, chunk_idx, chunk_text FROM chunks ORDER BY id"
+            ).fetchall()
+            for start in range(0, len(chunks), batch_size):
+                batch = chunks[start : start + batch_size]
+                embeddings = await embedder.embed_batch([text for _, _, text in batch])
+                conn.executemany(
+                    "INSERT INTO chunks (block_id, chunk_idx, chunk_text, embedding) "
+                    "VALUES (?, ?, ?, ?)",
+                    [
+                        (block_id, chunk_idx, text, _embedding_to_blob(embedding))
+                        for (block_id, chunk_idx, text), embedding in zip(
+                            batch, embeddings, strict=True
+                        )
+                    ],
+                )
+                if on_progress is not None:
+                    on_progress(start + len(batch), len(chunks))
+            conn.commit()
+        finally:
+            conn.close()
+    finally:
+        source.close()
+    return {"materials": counts["materials"], "blocks": counts["blocks"], "chunks": len(chunks)}
