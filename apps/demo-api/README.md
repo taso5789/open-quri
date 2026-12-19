@@ -256,6 +256,7 @@ LLM_PROVIDER=gemini GEMINI_API_KEY=... uv run python scripts/build_index.py \
 |---|---|---|
 | `openai`（既定） | `ANSWER_AGENT_MODEL_NAME` の OpenAI モデル | `text-embedding-3-large`（3072 次元） |
 | `gemini` | `ANSWER_AGENT_MODEL_NAME` の Gemini モデル | `gemini-embedding-001`（768 次元） |
+| `bedrock` | `ANSWER_AGENT_MODEL_NAME` の Bedrock モデル（Nova など） | `amazon.titan-embed-text-v2:0`（1024 次元） |
 
 違う場合は、次のようなエラーで起動に失敗します。索引を作ったときと同じ `LLM_PROVIDER` で起動するか、
 いまの `LLM_PROVIDER` で `build_index.py` を実行して索引を作り直してください。
@@ -265,6 +266,42 @@ LLM_PROVIDER=gemini GEMINI_API_KEY=... uv run python scripts/build_index.py \
   索引を作ったモデル: text-embedding-3-large（3072 次元）
   検索に使うモデル:   gemini-embedding-001（768 次元）
 ```
+
+## Amazon Bedrock で動かす
+
+API キーの代わりに AWS の認証情報で、応答を Bedrock のモデル（Amazon Nova Micro／Lite など）、
+埋め込みを Titan Text Embeddings V2 で作ります。認証情報は AWS SDK の標準の探し方で読むので、
+SSO・環境変数・インスタンスのロールのどれでも動きます。
+
+1. AWS にログインする（SSO の例）
+
+   ```bash
+   aws sso login --profile <profile-name>
+   ```
+
+2. `apps/demo-api/.env` に次を書く。`ANSWER_AGENT_MODEL_NAME` には、使うリージョンで呼べる
+   推論プロファイル ID を指定する（`aws bedrock list-inference-profiles` で確かめられる）
+
+   ```bash
+   LLM_PROVIDER=bedrock
+   AWS_PROFILE=<profile-name>
+   AWS_REGION=us-east-1
+   ANSWER_AGENT_MODEL_NAME=us.amazon.nova-lite-v1:0
+   ```
+
+3. Bedrock の埋め込みで作った索引を用意する。教材ファイルがあれば `build_index.py` で作る。
+   配布された索引（`index.sqlite` だけ）しかないときは、`reembed_index.py` でチャンクの本文を
+   埋め込み直す（教材・ブロック・チャンクの分け方と ID は元の索引のまま）
+
+   ```bash
+   mv data/index.sqlite data/index-openai.sqlite
+   uv run python scripts/reembed_index.py --source data/index-openai.sqlite --output data/index.sqlite
+   ```
+
+4. リポジトリルートで `pnpm dev` を実行する
+
+AWS の認証情報が見つからないとき（SSO のトークン切れなど）は、起動時に `aws sso login` を
+案内して止まります。`pnpm dev` では、理由を示してモックモードで起動します。
 
 ## Gemini（無料枠）で動かす
 
