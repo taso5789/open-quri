@@ -313,3 +313,14 @@ def test_run_resumes_and_skips_done(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert failed == 0
     assert asked == ["qb"]
     assert len(out.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_score_uses_streamed_text_the_user_saw(sample_index: Path):
+    # トレースの answer は最後のテキストだけ。ツール呼び出しの前に書いた文も画面には出る
+    first = "<thinking>検索します</thinking>"
+    final = "締切は4月1日正午です。教材の案内に書かれています。遅れないようにしましょう。"
+    record = _record("s01", _trace(final, results=["b1"], citations=["b1"]))
+    record["sse_text"] = f"{first}\n\n{final}\n\n{final}"
+    score = score_record(_items(sample_index)["s01"], record)
+    assert score.thinking_leak and score.duplicated
+    assert score.failure == "format_anomaly"

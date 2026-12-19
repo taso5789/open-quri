@@ -147,9 +147,9 @@ class ItemScore:
 def score_record(item: EvalItem, record: dict) -> ItemScore:
     """runner の 1 件の記録を採点する。"""
     trace = record.get("trace") or {}
-    answer = trace.get("answer") if trace else None
-    if answer is None:
-        answer = record.get("sse_text", "")
+    # 採点するのは利用者が画面で見た文（SSE で届いた本文）。トレースの answer は最後のテキストだけで、
+    # ツール呼び出しの前に書いた文（<thinking> や同じ答えの書き直し）を含まないため
+    answer = record.get("sse_text") or (trace.get("answer") or "")
     failed_request = not trace
 
     calls = [c for c in trace.get("tool_calls", []) if c.get("name") in SEARCH_TOOLS]
