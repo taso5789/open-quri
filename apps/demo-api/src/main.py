@@ -20,7 +20,11 @@ from src.config import AgentSettings, LlmProviderName
 from src.infrastructure.catalog_query_service import CatalogQueryService
 from src.infrastructure.chat_db import init_chat_db
 from src.infrastructure.index_db import connect_index, ensure_index_embedding_model
-from src.infrastructure.llm_provider import LlmProvider, create_llm_provider
+from src.infrastructure.llm_provider import (
+    LlmProvider,
+    create_bedrock_session,
+    create_llm_provider,
+)
 from src.infrastructure.repositories.thread_repository import SqliteThreadRepository
 from src.infrastructure.retrieval.sqlite_retriever import (
     SqliteKeywordRetriever,
@@ -38,6 +42,7 @@ from src.presentation.streaming.chat import router as chat_router
 _EXAMPLE_MODEL_NAMES: dict[LlmProviderName, str] = {
     "openai": "gpt-5.6-luna",
     "gemini": "gemini-3.5-flash-lite（Gemini API の無料枠で使える）",
+    "bedrock": "us.amazon.nova-lite-v1:0（Amazon Bedrock の推論プロファイル ID）",
 }
 
 
@@ -48,6 +53,8 @@ def validate_settings(settings: AgentSettings) -> None:
         RuntimeError: 必須設定が未設定の場合
     """
     settings.require_api_key()
+    if settings.llm_provider == "bedrock":
+        create_bedrock_session(settings)
     if not settings.answer_agent_model_name:
         raise RuntimeError(
             "ANSWER_AGENT_MODEL_NAME が設定されていません。\n"

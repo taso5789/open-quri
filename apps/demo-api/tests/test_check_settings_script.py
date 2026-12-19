@@ -92,4 +92,4 @@ class TestCheckSettingsScript:
         out = capsys.readouterr().out
         assert exit_code == 1
         assert "LLM_PROVIDER" in out
-        assert "'openai' or 'gemini'" in out
+        assert "'openai', 'gemini' or 'bedrock'" in out

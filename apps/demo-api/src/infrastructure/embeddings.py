@@ -3,9 +3,12 @@
 OpenAIEmbedder は matsuolab/quri の `infra/s3_vectors/helpers.py` の embed_text と同じモデル・
 呼び出しをローカル用に切り出したもの。GeminiEmbedder は、Gemini API の無料枠だけで
 demo-api を動かすためのもの。どちらもクエリ埋め込みは利用者自身の API キーで生成する。
+BedrockEmbedder は、Amazon Bedrock の Titan Text Embeddings V2 を AWS の認証情報で呼ぶ。
 """
 
-from typing import Literal, Protocol
+import asyncio
+import json
+from typing import Any, Literal, Protocol
 
 from google import genai
 from google.genai import types
@@ -16,6 +19,11 @@ from src.infrastructure.index_db import EmbeddingModel
 OPENAI_EMBEDDING_MODEL = EmbeddingModel(name="text-embedding-3-large", dimensions=3072)
 # 総当たりのコサイン類似度を Python で計算するため、既定の 3072 次元より小さい 768 次元にする
 GEMINI_EMBEDDING_MODEL = EmbeddingModel(name="gemini-embedding-001", dimensions=768)
+# Titan V2 は 256 / 512 / 1024 次元を選べる。日本語を含む多言語に対応する最大の 1024 次元にする
+BEDROCK_EMBEDDING_MODEL = EmbeddingModel(name="amazon.titan-embed-text-v2:0", dimensions=1024)
+# Titan V2 の InvokeModel は 1 回に 1 テキストしか受け付けないため、索引ビルドでは並列に呼ぶ。
+# 同時に呼ぶ数は、アカウントの 1 分あたりの上限に当たりにくい程度に抑える
+_BEDROCK_EMBED_CONCURRENCY = 8
 
 
 class Embedder(Protocol):
@@ -86,3 +94,48 @@ class GeminiEmbedder:
         if resp.embeddings is None:
             raise ValueError("Gemini API の応答に埋め込みが含まれていません")
         return [list(e.values or []) for e in resp.embeddings]
+
+
+class BedrockEmbedder:
+    """Amazon Bedrock（Titan Text Embeddings V2）による Embedder 実装
+
+    boto3 の bedrock-runtime クライアントは同期 API のため、イベントループを止めないよう
+    別スレッドで呼ぶ。ベクトルは正規化して受け取る（検索はコサイン類似度で比べる）。
+    """
+
+    model = BEDROCK_EMBEDDING_MODEL
+
+    def __init__(self, client: Any, *, concurrency: int = _BEDROCK_EMBED_CONCURRENCY):
+        """
+        Args:
+            client: boto3 の bedrock-runtime クライアント
+            concurrency: embed_batch で同時に呼ぶ数
+        """
+        self._client = client
+        self._semaphore = asyncio.Semaphore(concurrency)
+
+    async def embed(self, text: str) -> list[float]:
+        return await asyncio.to_thread(self._invoke, text)
+
+    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        async def one(text: str) -> list[float]:
+            async with self._semaphore:
+                return await asyncio.to_thread(self._invoke, text)
+
+        # gather は入力順に結果を返す
+        return list(await asyncio.gather(*(one(t) for t in texts)))
+
+    def _invoke(self, text: str) -> list[float]:
+        resp = self._client.invoke_model(
+            modelId=self.model.name,
+            contentType="application/json",
+            accept="application/json",
+            body=json.dumps(
+                {"inputText": text, "dimensions": self.model.dimensions, "normalize": True}
+            ),
+        )
+        payload = json.loads(resp["body"].read())
+        embedding = payload.get("embedding")
+        if not embedding:
+            raise ValueError("Bedrock の応答に埋め込みが含まれていません")
+        return list(embedding)
