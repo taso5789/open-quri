@@ -116,6 +116,38 @@ def file_sha256(path: Path) -> str:
 GoldGroups = tuple[frozenset[str], ...]
 
 
+def read_gold(
+    path: Path, fingerprints: dict[str, str], items: list[EvalItem]
+) -> dict[str, GoldGroups]:
+    """選択した評価セットに対応する正解だけを検証する。dev 単独の再採点も可能。"""
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    stale = f"{path.name}: 評価セットと正解が一致しません。gold を作り直してください"
+    if not isinstance(payload, dict) or not isinstance(payload.get("datasets"), dict):
+        raise DatasetError(stale)
+    if any(payload["datasets"].get(k) != v for k, v in fingerprints.items()):
+        raise DatasetError(stale)
+    raw = payload.get("gold")
+    if not isinstance(raw, dict):
+        raise DatasetError(stale)
+    gold = {}
+    for item in items:
+        groups = raw.get(item.id)
+        if (
+            not isinstance(groups, list)
+            or len(groups) != len(item.evidence)
+            or (item.answerable and not groups)
+            or any(
+                not isinstance(g, list)
+                or not g
+                or any(not isinstance(b, str) or not b.strip() for b in g)
+                for g in groups
+            )
+        ):
+            raise DatasetError(f"{item.id}: {stale}")
+        gold[item.id] = tuple(frozenset(g) for g in groups)
+    return gold
+
+
 @dataclass(frozen=True)
 class GoldResolution:
     gold: dict[str, GoldGroups]

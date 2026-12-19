@@ -27,7 +27,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from evals import runner  # noqa: E402
-from evals.dataset import file_sha256, load_items, resolve_gold, with_gold  # noqa: E402
+from evals.dataset import (  # noqa: E402
+    DatasetError,
+    file_sha256,
+    load_items,
+    read_gold,
+    resolve_gold,
+    with_gold,
+)
 from evals.report import summarize_groups, to_markdown  # noqa: E402
 from evals.scoring import score_record  # noqa: E402
 
@@ -40,8 +47,6 @@ def _cmd_gold(args: argparse.Namespace) -> int:
         "datasets": {p.name: file_sha256(p) for p in args.dataset},
         "gold": {key: [sorted(g) for g in groups] for key, groups in resolution.gold.items()},
     }
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     for item in items:
         print(f"{item.id}: gold " + " + ".join(str(len(g)) for g in resolution.gold[item.id]))
     for item_id, evidence in resolution.unmatched:
@@ -49,7 +54,11 @@ def _cmd_gold(args: argparse.Namespace) -> int:
     missing = [i.id for i in items if i.answerable and not resolution.gold[i.id]]
     if missing:
         print(f"gold のない回答可能な問: {', '.join(missing)}")
-    return 1 if resolution.unmatched or missing else 0
+    if resolution.unmatched or missing:
+        return 1
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return 0
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -74,11 +83,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_score(args: argparse.Namespace) -> int:
-    gold_payload = json.loads(args.gold.read_text(encoding="utf-8"))
-    gold = {
-        key: tuple(frozenset(g) for g in groups) for key, groups in gold_payload["gold"].items()
-    }
-    items = {i.id: i for i in with_gold(load_items(*args.dataset), gold)}
+    dataset = load_items(*args.dataset)
+    fingerprints = {p.name: file_sha256(p) for p in args.dataset}
+    gold = read_gold(args.gold, fingerprints, dataset)
+    items = {i.id: i for i in with_gold(dataset, gold)}
     scores = []
     for path in args.results:
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -87,7 +95,12 @@ def _cmd_score(args: argparse.Namespace) -> int:
             record = json.loads(line)
             item = items.get(record["id"])
             if item is not None:
+                trace = record.get("trace")
+                if trace and trace.get("question", "").strip() != item.question.strip():
+                    raise DatasetError(f"{path.name}: {item.id} の質問が記録と一致しません")
                 scores.append(score_record(item, record))
+    if not scores:
+        raise DatasetError("評価セットに一致する記録がありません")
     # 送り直しで同じ (label, repeat, id) が複数あるときは、最後の記録を使う
     latest = {(s.label, s.repeat, s.id): s for s in scores}
     scores = list(latest.values())
@@ -97,7 +110,8 @@ def _cmd_score(args: argparse.Namespace) -> int:
         for s in scores:
             f.write(json.dumps(s.to_dict(), ensure_ascii=False) + "\n")
     meta = {
-        "datasets": {p.name: file_sha256(p) for p in args.dataset},
+        "datasets": fingerprints,
+        "gold_sha256": file_sha256(args.gold),
         "results": [p.name for p in args.results],
     }
     (args.out_dir / "summary.json").write_text(
@@ -142,7 +156,11 @@ def main(argv: list[str] | None = None) -> int:
     score.set_defaults(func=_cmd_score)
 
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (DatasetError, json.JSONDecodeError) as exc:
+        print(f"評価を中止しました: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
