@@ -1,0 +1,4 @@
+{"id": "s01", "split": "sample", "kind": "数字・期限", "question": "架空講座「宇宙料理入門」のレポートの締切は？", "answerable": true, "required": [["4月1日"], ["正午", "12:00", "12時"]], "evidence": [{"material": "宇宙料理入門 案内", "text": "レポートの締切は4月1日正午"}]}
+{"id": "s02", "split": "sample", "kind": "手順・コマンド", "question": "架空講座の演習で、火星風スープを温めるコマンドは？", "answerable": true, "required": [["heat-soup"], ["--planet", "--planet mars"]], "evidence": [{"material": "宇宙料理入門 第1回", "text": "heat-soup --planet mars"}]}
+{"id": "s03", "split": "sample", "kind": "条件", "question": "架空講座の試食会に、チームで参加できる？", "answerable": true, "required": [["個人"]], "forbidden": ["チームで参加できます"], "evidence": [{"material": "宇宙料理入門 案内", "text": "試食会は個人で参加"}]}
+{"id": "s04", "split": "sample", "kind": "教材外", "question": "架空講座の講師の好きな惑星は？", "answerable": false, "required": [["教材には", "資料には", "記載が", "見つから"]], "evidence": []}
