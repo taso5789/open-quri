@@ -64,6 +64,9 @@ class TestCreateLlmProvider:
         assert isinstance(model, BedrockConverseModel)
         assert model.model_name == "us.amazon.nova-lite-v1:0"
         assert isinstance(provider.create_embedder(), BedrockEmbedder)
+        retries = provider._client.meta.config.retries  # noqa: SLF001
+        assert retries["mode"] == "adaptive"
+        assert retries["total_max_attempts"] == 10
 
     @pytest.mark.usefixtures("isolated_aws_env")
     def test_BedrockでAWSの認証情報がなければログインの方法を案内する(self) -> None:

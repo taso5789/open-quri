@@ -8,6 +8,7 @@ Bedrock は API キーの代わりに AWS の認証情報（SSO のプロファ�
 from typing import Any, Protocol
 
 import boto3
+from botocore.config import Config
 from google import genai
 from pydantic_ai.models import Model
 from pydantic_ai.models.bedrock import BedrockConverseModel
@@ -84,6 +85,12 @@ class BedrockLlmProvider:
         return BedrockEmbedder(self._client)
 
 
+# Bedrock は 1 分あたりの呼び出し数を超えると ThrottlingException を返す。boto3 の既定（legacy・
+# 2 回まで再試行）では索引ビルドの途中や質問が重なったときに失敗するので、送る速さを自動で
+# 落としながら再試行する adaptive モードにする
+BEDROCK_CLIENT_CONFIG = Config(retries={"mode": "adaptive", "total_max_attempts": 10})
+
+
 def create_bedrock_session(settings: AgentSettings) -> boto3.Session:
     """AWS_PROFILE / AWS_REGION の設定から boto3 のセッションを作り、認証情報があるかを確かめる。
 
@@ -119,7 +126,9 @@ def create_llm_provider(settings: AgentSettings) -> LlmProvider:
     match settings.llm_provider:
         case "bedrock":
             session = create_bedrock_session(settings)
-            return BedrockLlmProvider(session.client("bedrock-runtime"))
+            return BedrockLlmProvider(
+                session.client("bedrock-runtime", config=BEDROCK_CLIENT_CONFIG)
+            )
         case "openai":
             return OpenAILlmProvider(api_key)
         case "gemini":
